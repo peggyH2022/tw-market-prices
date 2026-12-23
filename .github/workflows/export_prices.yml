@@ -1,0 +1,38 @@
+name: Export Public TW Market Prices
+
+on:
+  schedule:
+    # 週一至週五 台灣時間 15:05（07:05 UTC）與 19:05（11:05 UTC）各跑一次
+    - cron: '5 7 * * 1-5'
+    - cron: '5 11 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch TWSE & TPEx closing prices
+        run: python scripts/export_public_prices.py
+
+      - name: Commit prices.json if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add prices.json
+          if git diff --cached --quiet; then
+            echo "No changes to prices.json"
+          else
+            git commit -m "Update daily prices.json [skip ci]"
+            git push
+          fi
