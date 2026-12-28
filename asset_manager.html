@@ -753,9 +753,9 @@
       // Compute all TW holdings strictly from transactions (Single Source of Truth!)
       function computeTwFromTransactions() {
         const pools = {
-          etf: { cash: 0, realized: 0, positions: {} },
-          cyclical: { cash: 0, realized: 0, positions: {} },
-          short: { cash: 0, realized: 0, positions: {} }
+          etf: { cash: 0, realized: 0, priceRealized: 0, dividends: 0, deposits: 0, withdrawals: 0, divBySym: {}, positions: {} },
+          cyclical: { cash: 0, realized: 0, priceRealized: 0, dividends: 0, deposits: 0, withdrawals: 0, divBySym: {}, positions: {} },
+          short: { cash: 0, realized: 0, priceRealized: 0, dividends: 0, deposits: 0, withdrawals: 0, divBySym: {}, positions: {} }
         };
 
         const sorted = state.transactions.slice().sort(function (a, b) {
@@ -772,11 +772,15 @@
 
           if (t.type === 'deposit') {
             p.cash += amt;
+            p.deposits += amt;
           } else if (t.type === 'withdraw') {
             p.cash -= amt;
+            p.withdrawals += amt;
           } else if (t.type === 'dividend') {
             p.cash += amt;
+            p.dividends += amt;
             p.realized += amt;
+            if (sym && sym !== 'CASH') p.divBySym[sym] = (p.divBySym[sym] || 0) + amt;
           } else if (t.type === 'buy' || t.type === 'init_buy') {
             if (!sym) return;
             if (!p.positions[sym]) p.positions[sym] = { symbol: sym, shares: 0, costTotal: 0, manualAmt: 0 };
@@ -798,7 +802,9 @@
               const costRemoved = avg * sellSh;
               pos.shares -= sellSh;
               pos.costTotal = Math.max(0, pos.costTotal - costRemoved);
-              p.realized += (amt - fee - costRemoved);
+              const gain = (amt - fee - costRemoved);
+              p.priceRealized += gain;
+              p.realized += gain;
             } else {
               pos.manualAmt = Math.max(0, pos.manualAmt - amt);
             }
@@ -823,6 +829,7 @@
               ? (livePrice > 0 ? pos.shares * livePrice : pos.costTotal) + pos.manualAmt
               : pos.manualAmt;
             const cost = pos.costTotal + pos.manualAmt;
+            const symDiv = b.divBySym[sym] || 0;
             holdingVal += mv;
             holdingCost += cost;
             posList.push({
@@ -834,22 +841,30 @@
               marketVal: mv,
               cost: cost,
               unrealized: mv - cost,
+              dividends: symDiv,
+              totalReturn: (mv - cost) + symDiv,
               isManual: pos.shares <= 0
             });
           });
           const poolVal = holdingVal + b.cash;
-          const poolProfit = (holdingVal - holdingCost) + b.realized;
+          const priceProfit = (holdingVal - holdingCost) + b.priceRealized;
+          const poolProfit = priceProfit + b.dividends;
+          const netInvested = Math.max(0, b.deposits - b.withdrawals);
           totalTwVal += poolVal;
           totalTwCost += holdingCost + b.cash;
           totalTwProfit += poolProfit;
           summary[key] = {
             cash: b.cash,
             realized: b.realized,
+            priceRealized: b.priceRealized,
+            dividends: b.dividends,
+            netInvested: netInvested,
+            priceProfit: priceProfit,
             holdingVal: holdingVal,
             holdingCost: holdingCost,
             totalVal: poolVal,
             profit: poolProfit,
-            rate: holdingCost > 0 ? (poolProfit / holdingCost) * 100 : 0,
+            rate: (netInvested > 0 ? (poolProfit / netInvested) : (holdingCost > 0 ? (poolProfit / holdingCost) : 0)) * 100,
             positions: posList
           };
         });
@@ -1035,7 +1050,8 @@
               '<span class="px-2 py-0.5 rounded-full text-xs tabular-nums ' + badge + '">' + (Math.abs(diff) <= state.driftThreshold ? '區間內' : (diff > 0 ? '超配 +' : '低配 ') + diff.toFixed(1) + '%') + '</span></div>' +
               '<div class="flex items-baseline justify-between"><span class="text-lg font-bold tabular-nums">' + fmtNtd(d.totalVal) + '</span><span class="text-xs text-slate-500 tabular-nums">' + pm.share.toFixed(1) + '% / ' + pm.target + '%</span></div>' +
               '<div class="w-full bg-slate-100 rounded-full h-2 overflow-hidden"><div class="h-full rounded-full ' + pm.dot + '" style="width:' + Math.min(100, Math.max(0, pm.share)) + '%"></div></div>' +
-              '<div class="flex justify-between text-xs pt-1 border-t border-slate-100"><span class="text-slate-500">損益 <strong class="' + profitClass(d.profit) + ' tabular-nums">' + fmtSignedNtd(d.profit) + '</strong></span><span class="text-slate-500 tabular-nums">現金 ' + fmtNum(d.cash) + '</span></div>' +
+              '<div class="flex justify-between text-xs pt-1 border-t border-slate-100"><span class="text-slate-500">含息損益 <strong class="' + profitClass(d.profit) + ' tabular-nums">' + fmtSignedNtd(d.profit) + '</strong></span><span class="text-slate-500 tabular-nums">現金 ' + fmtNum(d.cash) + '</span></div>' +
+              '<div class="flex flex-wrap justify-between gap-1 text-[11px] text-slate-500 tabular-nums"><span>淨投入 ' + fmtNum(d.netInvested) + '</span><span>價差 <strong class="' + profitClass(d.priceProfit) + '">' + fmtSignedNtd(d.priceProfit) + '</strong></span><span>累計配息 <strong class="text-violet-700">' + fmtNum(d.dividends) + '</strong></span></div>' +
             '</div>'
           );
         }).join('');
@@ -1182,15 +1198,15 @@
           const rows = b.positions.length === 0
             ? '<tr><td colspan="7" class="py-4 text-center text-xs text-slate-400">尚無持股（請至「投資紀錄」新增買進或期初建倉）</td></tr>'
             : b.positions.map(function (p) {
-                return '<tr><td class="py-2 pr-2 font-semibold tabular-nums">' + p.symbol + '</td><td class="py-2 px-2 text-slate-600">' + p.name + (p.isManual ? ' <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">估算</span>' : '') + '</td><td class="py-2 px-2 text-right tabular-nums">' + (p.isManual ? '—' : num(p.shares).toLocaleString()) + '</td><td class="py-2 px-2 text-right tabular-nums">' + (p.isManual ? '—' : p.avgCost.toFixed(2)) + '</td><td class="py-2 px-2 text-right"><input data-px-sym="' + p.symbol + '" type="number" step="0.01" min="0" value="' + (p.price || '') + '" placeholder="手動" class="manual-px-input w-20 px-2 py-1 rounded border border-slate-300 text-right text-xs tabular-nums" /></td><td class="py-2 px-2 text-right font-semibold tabular-nums">' + fmtNum(p.marketVal) + '</td><td class="py-2 pl-2 text-right font-medium tabular-nums ' + profitClass(p.unrealized) + '">' + fmtSignedNtd(p.unrealized) + '</td></tr>';
+                return '<tr><td class="py-2 pr-2 font-semibold tabular-nums">' + p.symbol + '</td><td class="py-2 px-2 text-slate-600">' + p.name + (p.isManual ? ' <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">估算</span>' : '') + '</td><td class="py-2 px-2 text-right tabular-nums">' + (p.isManual ? '—' : num(p.shares).toLocaleString()) + '</td><td class="py-2 px-2 text-right tabular-nums">' + (p.isManual ? '—' : p.avgCost.toFixed(2)) + '</td><td class="py-2 px-2 text-right"><input data-px-sym="' + p.symbol + '" type="number" step="0.01" min="0" value="' + (p.price || '') + '" placeholder="手動" class="manual-px-input w-20 px-2 py-1 rounded border border-slate-300 text-right text-xs tabular-nums" /></td><td class="py-2 px-2 text-right font-semibold tabular-nums">' + fmtNum(p.marketVal) + '</td><td class="py-2 pl-2 text-right font-medium tabular-nums ' + profitClass(p.totalReturn) + '">' + fmtSignedNtd(p.totalReturn) + (p.dividends > 0 ? '<div class="text-[10px] text-violet-600 font-normal">含息 +' + fmtNum(p.dividends) + '</div>' : '') + '</td></tr>';
               }).join('');
           return (
             '<div class="card p-4 sm:p-5 space-y-3">' +
               '<div class="flex flex-wrap justify-between gap-2"><div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full ' + pm.dot + '"></span><h3 class="text-sm font-bold">' + pm.title + '</h3></div>' +
-              '<div class="text-xs text-slate-600 tabular-nums">總值 <strong>' + fmtNtd(b.totalVal) + '</strong>｜現金 ' + fmtNtd(b.cash) + '｜已實現 <strong class="' + profitClass(b.realized) + '">' + fmtSignedNtd(b.realized) + '</strong></div></div>' +
+              '<div class="text-xs text-slate-600 tabular-nums">總值 <strong>' + fmtNtd(b.totalVal) + '</strong>｜淨投入 ' + fmtNtd(b.netInvested) + '｜現金 ' + fmtNtd(b.cash) + '｜價差 <strong class="' + profitClass(b.priceProfit) + '">' + fmtSignedNtd(b.priceProfit) + '</strong>｜累計配息 <strong class="text-violet-700">' + fmtNtd(b.dividends) + '</strong></div></div>' +
               subCheck +
               '<div class="overflow-x-auto"><table class="w-full text-xs sm:text-sm"><thead><tr class="border-b border-slate-200 text-left text-xs text-slate-500">' +
-                '<th class="py-2 pr-2 font-medium">代號</th><th class="py-2 px-2 font-medium">名稱</th><th class="py-2 px-2 font-medium text-right">股數</th><th class="py-2 px-2 font-medium text-right">均價</th><th class="py-2 px-2 font-medium text-right">市價（元）</th><th class="py-2 px-2 font-medium text-right">市值（元）</th><th class="py-2 pl-2 font-medium text-right">未實現損益</th>' +
+                '<th class="py-2 pr-2 font-medium">代號</th><th class="py-2 px-2 font-medium">名稱</th><th class="py-2 px-2 font-medium text-right">股數</th><th class="py-2 px-2 font-medium text-right">均價</th><th class="py-2 px-2 font-medium text-right">市價（元）</th><th class="py-2 px-2 font-medium text-right">市值（元）</th><th class="py-2 pl-2 font-medium text-right">含息損益</th>' +
               '</tr></thead><tbody class="divide-y divide-slate-100">' + rows + '</tbody></table></div>' +
             '</div>'
           );
@@ -1862,29 +1878,42 @@
         const capitalNow = poolKey === 'cyclical' ? num(stateJson.total_capital) : (num(stateJson.available_cash) + usedCost);
 
         const poolTrades = trades.filter(function (t) { return t.strategy === stratKey; });
-        let realized = 0, deposits = 0, withdrawals = 0;
+        let realized = 0, dividends = 0, deposits = 0, withdrawals = 0;
+        const seenKeys = {};
         const txs = [];
         poolTrades.forEach(function (t, idx) {
+          const dt = t.date || getTodayStr();
+          const sym = String(t.code || 'CASH').trim().toUpperCase();
+          const rawAmt = (t.type === 'buy' || t.type === 'sell') ? (num(t.shares) * num(t.price)) : Math.abs(num(t.amount));
+          const dedupKey = dt + '|' + t.type + '|' + poolKey + '|' + sym + '|' + Math.round(rawAmt * 100);
+          if (seenKeys[dedupKey]) return;
+          seenKeys[dedupKey] = true;
+
           if (t.type === 'deposit') {
             const a = Math.abs(num(t.amount));
             deposits += a;
-            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: t.date || getTodayStr(), pool: poolKey, type: 'deposit', symbol: 'CASH', shares: 0, price: 0, amount: a, fee: 0, note: t.note || 'StockRadar 入金' });
+            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: dt, pool: poolKey, type: 'deposit', symbol: 'CASH', shares: 0, price: 0, amount: a, fee: 0, note: t.note || 'StockRadar 入金' });
           } else if (t.type === 'withdraw') {
             const a = Math.abs(num(t.amount));
             withdrawals += a;
-            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: t.date || getTodayStr(), pool: poolKey, type: 'withdraw', symbol: 'CASH', shares: 0, price: 0, amount: a, fee: 0, note: t.note || 'StockRadar 退金' });
+            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: dt, pool: poolKey, type: 'withdraw', symbol: 'CASH', shares: 0, price: 0, amount: a, fee: 0, note: t.note || 'StockRadar 退金' });
+          } else if (t.type === 'dividend') {
+            const a = Math.abs(num(t.amount));
+            const fee = num(t.fee);
+            dividends += a;
+            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: dt, pool: poolKey, type: 'dividend', symbol: sym, shares: 0, price: 0, amount: a, fee: fee, note: t.note || '配息' });
           } else if (t.type === 'buy') {
             const sh = num(t.shares), px = num(t.price), fee = num(t.fee);
-            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: t.date || getTodayStr(), pool: poolKey, type: 'buy', symbol: String(t.code || '').trim().toUpperCase(), shares: sh, price: px, amount: sh * px, fee: fee, note: t.note || 'StockRadar 買進' });
+            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: dt, pool: poolKey, type: 'buy', symbol: sym, shares: sh, price: px, amount: sh * px, fee: fee, note: t.note || 'StockRadar 買進' });
           } else if (t.type === 'sell') {
             const sh = num(t.shares), px = num(t.price), totalFee = num(t.fee) + num(t.tax);
             realized += num(t.realized_pnl);
-            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: t.date || getTodayStr(), pool: poolKey, type: 'sell', symbol: String(t.code || '').trim().toUpperCase(), shares: sh, price: px, amount: sh * px, fee: totalFee, note: t.note || 'StockRadar 賣出' });
+            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: dt, pool: poolKey, type: 'sell', symbol: sym, shares: sh, price: px, amount: sh * px, fee: totalFee, note: t.note || 'StockRadar 賣出' });
           }
         });
 
-        // 推算帳本啟用前之期初基準資金，使資產管家算出的現金與總額與 StockRadar 完全一致
-        const baseline = Math.round((capitalNow - realized - deposits + withdrawals) * 100) / 100;
+        // 推算帳本啟用前之期初基準資金（排除配息，使淨投入本金與現金完全對齊）
+        const baseline = Math.round((capitalNow - realized - dividends - deposits + withdrawals) * 100) / 100;
         if (baseline > 0.01) {
           txs.unshift({ id: 'sr_base_' + poolKey, date: '2020-01-01', pool: poolKey, type: 'deposit', symbol: 'CASH', shares: 0, price: 0, amount: baseline, fee: 0, note: 'StockRadar 期初基準資金' });
         }
