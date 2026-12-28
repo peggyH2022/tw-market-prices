@@ -522,6 +522,36 @@
         </div>
       </div>
 
+      <div class="card p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">私有 StockRadar 雲端同步（ETF＋景氣循環＋短線）</h2>
+            <p class="text-xs text-slate-500">Token 僅存於本裝置瀏覽器 localStorage，絕不寫入程式碼或匯出檔。請使用僅授權私有 StockRadar 的 Fine-grained PAT。</p>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <label class="block text-xs">
+            <span class="font-medium text-slate-700">私有 Repo</span>
+            <input id="inpSrRepo" type="text" placeholder="owner/StockRadar" class="mt-1 w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs" />
+          </label>
+          <label class="block text-xs">
+            <span class="font-medium text-slate-700">Branch</span>
+            <input id="inpSrBranch" type="text" placeholder="main" class="mt-1 w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs" />
+          </label>
+          <label class="block text-xs">
+            <span class="font-medium text-slate-700">GitHub Fine-grained PAT</span>
+            <input id="inpSrToken" type="password" autocomplete="off" placeholder="github_pat_..." class="mt-1 w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs" />
+          </label>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btnSaveSrCfg" type="button" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs font-medium text-white">儲存連線設定</button>
+          <button id="btnSyncStockRadar" type="button" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-medium text-white">🔄 從 StockRadar 同步三池</button>
+          <button id="btnBackupToSr" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-medium text-white">☁️ 備份全資產至 StockRadar</button>
+          <button id="btnRestoreFromSr" type="button" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700">📥 從 StockRadar 還原全資產</button>
+        </div>
+        <div id="srSyncStatus" class="text-xs text-slate-500"></div>
+      </div>
+
       <div class="card p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 class="text-sm font-bold text-slate-900">資料備份與匯出</h2>
@@ -1756,6 +1786,203 @@
       });
       document.getElementById('modalCancel').addEventListener('click', closeModal);
       document.getElementById('modalConfirm').addEventListener('click', function () { const cb = modalCb; closeModal(); if (typeof cb === 'function') cb(); });
+
+      // ===== 私有 StockRadar 雲端同步（Token 獨立存於本機 localStorage，絕不混入 state） =====
+      const SR_CFG_KEY = 'asset_manager_sr_sync_v1';
+      function loadSrCfg() {
+        try {
+          const j = JSON.parse(localStorage.getItem(SR_CFG_KEY) || '{}');
+          return { repo: j.repo || 'peggyH2022/StockRadar', branch: j.branch || 'main', token: j.token || '' };
+        } catch (e) {
+          return { repo: 'peggyH2022/StockRadar', branch: 'main', token: '' };
+        }
+      }
+      function saveSrCfg(cfg) {
+        try { localStorage.setItem(SR_CFG_KEY, JSON.stringify(cfg)); } catch (e) {}
+      }
+      function b64DecodeUtf8(b64) {
+        const bin = atob(String(b64 || '').replace(/\s/g, ''));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new TextDecoder('utf-8').decode(bytes);
+      }
+      function b64EncodeUtf8(str) {
+        const bytes = new TextEncoder().encode(str);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+      }
+      async function srGetJson(cfg, path) {
+        const url = 'https://api.github.com/repos/' + cfg.repo + '/contents/' + encodeURI(path) + '?ref=' + encodeURIComponent(cfg.branch);
+        const res = await fetch(url, {
+          headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }
+        });
+        if (res.status === 404) return { exists: false, json: null, sha: null };
+        if (res.status === 401 || res.status === 403) throw new Error('GitHub 驗證失敗（' + res.status + '），請檢查 PAT 權限或是否過期。');
+        if (!res.ok) throw new Error('讀取 ' + path + ' 失敗（HTTP ' + res.status + '）');
+        const data = await res.json();
+        return { exists: true, json: JSON.parse(b64DecodeUtf8(data.content)), sha: data.sha };
+      }
+      async function srPutJson(cfg, path, obj, sha, msg) {
+        const url = 'https://api.github.com/repos/' + cfg.repo + '/contents/' + encodeURI(path);
+        const body = { message: msg, content: b64EncodeUtf8(JSON.stringify(obj, null, 2) + '\n'), branch: cfg.branch };
+        if (sha) body.sha = sha;
+        const res = await fetch(url, {
+          method: 'PUT',
+          headers: {
+            Authorization: 'Bearer ' + cfg.token,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(body)
+        });
+        if (res.status === 409 || res.status === 422) throw new Error('雲端檔案已被其他裝置更新（409 衝突），請重新嘗試。');
+        if (res.status === 401 || res.status === 403) throw new Error('GitHub 寫入被拒（' + res.status + '），Token 需有 Contents: Read and write 權限。');
+        if (!res.ok) throw new Error('寫入 ' + path + ' 失敗（HTTP ' + res.status + '）');
+      }
+      function getSrCfgOrWarn() {
+        const cfg = {
+          repo: (document.getElementById('inpSrRepo').value || '').trim() || 'peggyH2022/StockRadar',
+          branch: (document.getElementById('inpSrBranch').value || '').trim() || 'main',
+          token: (document.getElementById('inpSrToken').value || '').trim()
+        };
+        if (!cfg.token) { showToast('請先填入私有 StockRadar 的 GitHub PAT'); return null; }
+        saveSrCfg(cfg);
+        return cfg;
+      }
+      function buildPoolTxsFromStockRadar(poolKey, stratKey, stateJson, trades) {
+        const list = (poolKey === 'cyclical' ? stateJson.holdings : stateJson.positions) || [];
+        const pk = poolKey === 'short' ? 'entry_price' : 'buy_price';
+        const held = list.filter(function (x) { return x && String(x.code || '').trim() && num(x.shares) > 0; });
+        const usedCost = held.reduce(function (acc, x) {
+          const fee = (typeof x.buy_fee === 'number' && isFinite(x.buy_fee) && x.buy_fee >= 0) ? x.buy_fee : 0;
+          return acc + num(x.shares) * num(x[pk]) + fee;
+        }, 0);
+        const capitalNow = poolKey === 'cyclical' ? num(stateJson.total_capital) : (num(stateJson.available_cash) + usedCost);
+
+        const poolTrades = trades.filter(function (t) { return t.strategy === stratKey; });
+        let realized = 0, deposits = 0, withdrawals = 0;
+        const txs = [];
+        poolTrades.forEach(function (t, idx) {
+          if (t.type === 'deposit') {
+            const a = Math.abs(num(t.amount));
+            deposits += a;
+            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: t.date || getTodayStr(), pool: poolKey, type: 'deposit', symbol: 'CASH', shares: 0, price: 0, amount: a, fee: 0, note: t.note || 'StockRadar 入金' });
+          } else if (t.type === 'withdraw') {
+            const a = Math.abs(num(t.amount));
+            withdrawals += a;
+            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: t.date || getTodayStr(), pool: poolKey, type: 'withdraw', symbol: 'CASH', shares: 0, price: 0, amount: a, fee: 0, note: t.note || 'StockRadar 退金' });
+          } else if (t.type === 'buy') {
+            const sh = num(t.shares), px = num(t.price), fee = num(t.fee);
+            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: t.date || getTodayStr(), pool: poolKey, type: 'buy', symbol: String(t.code || '').trim().toUpperCase(), shares: sh, price: px, amount: sh * px, fee: fee, note: t.note || 'StockRadar 買進' });
+          } else if (t.type === 'sell') {
+            const sh = num(t.shares), px = num(t.price), totalFee = num(t.fee) + num(t.tax);
+            realized += num(t.realized_pnl);
+            txs.push({ id: 'sr_' + poolKey + '_' + (t.id || idx), date: t.date || getTodayStr(), pool: poolKey, type: 'sell', symbol: String(t.code || '').trim().toUpperCase(), shares: sh, price: px, amount: sh * px, fee: totalFee, note: t.note || 'StockRadar 賣出' });
+          }
+        });
+
+        // 推算帳本啟用前之期初基準資金，使資產管家算出的現金與總額與 StockRadar 完全一致
+        const baseline = Math.round((capitalNow - realized - deposits + withdrawals) * 100) / 100;
+        if (baseline > 0.01) {
+          txs.unshift({ id: 'sr_base_' + poolKey, date: '2020-01-01', pool: poolKey, type: 'deposit', symbol: 'CASH', shares: 0, price: 0, amount: baseline, fee: 0, note: 'StockRadar 期初基準資金' });
+        }
+        return txs;
+      }
+
+      (function initSrUi() {
+        const cfg = loadSrCfg();
+        const r = document.getElementById('inpSrRepo'), b = document.getElementById('inpSrBranch'), t = document.getElementById('inpSrToken');
+        if (r) r.value = cfg.repo;
+        if (b) b.value = cfg.branch;
+        if (t) t.value = cfg.token;
+      })();
+
+      document.getElementById('btnSaveSrCfg').addEventListener('click', function () {
+        const cfg = {
+          repo: (document.getElementById('inpSrRepo').value || '').trim() || 'peggyH2022/StockRadar',
+          branch: (document.getElementById('inpSrBranch').value || '').trim() || 'main',
+          token: (document.getElementById('inpSrToken').value || '').trim()
+        };
+        saveSrCfg(cfg);
+        showToast('已儲存私有 StockRadar 連線設定（僅存於本機瀏覽器）');
+      });
+
+      document.getElementById('btnSyncStockRadar').addEventListener('click', async function () {
+        const cfg = getSrCfgOrWarn(); if (!cfg) return;
+        const stEl = document.getElementById('srSyncStatus');
+        stEl.textContent = '正在從私有 StockRadar 讀取三池資料…';
+        try {
+          const [etfF, cycF, swF, logF] = await Promise.all([
+            srGetJson(cfg, 'etf_holdings.json'),
+            srGetJson(cfg, 'holdings.json'),
+            srGetJson(cfg, 'swing_holdings.json'),
+            srGetJson(cfg, 'trade_log.json')
+          ]);
+          const trades = (logF.exists && logF.json && Array.isArray(logF.json.trades)) ? logF.json.trades : [];
+          const syncedPools = [];
+          let newTxs = [];
+          if (etfF.exists && etfF.json) {
+            const etfTxs = buildPoolTxsFromStockRadar('etf', 'etf', etfF.json, trades);
+            if (etfTxs.length > 0) { newTxs = newTxs.concat(etfTxs); syncedPools.push('etf'); }
+          }
+          if (cycF.exists && cycF.json) {
+            newTxs = newTxs.concat(buildPoolTxsFromStockRadar('cyclical', 'cyclical', cycF.json, trades));
+            syncedPools.push('cyclical');
+          }
+          if (swF.exists && swF.json) {
+            newTxs = newTxs.concat(buildPoolTxsFromStockRadar('short', 'swing', swF.json, trades));
+            syncedPools.push('short');
+          }
+          // 只覆蓋有同步到的池，未在 StockRadar 建檔的池（例如尚未搬移的舊 ETF）自動保留
+          const kept = state.transactions.filter(function (x) { return syncedPools.indexOf(x.pool) < 0; });
+          state.transactions = kept.concat(newTxs);
+          state.lastSyncAt = new Date().toLocaleString('zh-TW', { hour12: false });
+          saveState();
+          renderAll();
+          stEl.textContent = '同步完成（' + state.lastSyncAt + '）：已同步 ' + syncedPools.join('、') + '。';
+          showToast('已從 StockRadar 同步最新持股與明細！');
+        } catch (err) {
+          stEl.textContent = '同步失敗：' + err.message;
+          showToast('同步失敗：' + err.message);
+        }
+      });
+
+      document.getElementById('btnBackupToSr').addEventListener('click', async function () {
+        const cfg = getSrCfgOrWarn(); if (!cfg) return;
+        const stEl = document.getElementById('srSyncStatus');
+        stEl.textContent = '正在備份全資產至私有 StockRadar…';
+        try {
+          const cur = await srGetJson(cfg, 'asset_manager_data.json');
+          await srPutJson(cfg, 'asset_manager_data.json', state, cur.exists ? cur.sha : null, 'backup: asset_manager state ' + getTodayStr());
+          stEl.textContent = '全資產已備份至私有 StockRadar/asset_manager_data.json（' + new Date().toLocaleString('zh-TW', { hour12: false }) + '）。';
+          showToast('全資產備份完成！');
+        } catch (err) {
+          stEl.textContent = '備份失敗：' + err.message;
+          showToast('備份失敗：' + err.message);
+        }
+      });
+
+      document.getElementById('btnRestoreFromSr').addEventListener('click', async function () {
+        const cfg = getSrCfgOrWarn(); if (!cfg) return;
+        const stEl = document.getElementById('srSyncStatus');
+        stEl.textContent = '正在從私有 StockRadar 還原全資產…';
+        try {
+          const cur = await srGetJson(cfg, 'asset_manager_data.json');
+          if (!cur.exists || !cur.json || !Array.isArray(cur.json.transactions)) {
+            throw new Error('私有 StockRadar 尚無 asset_manager_data.json 備份檔。');
+          }
+          state = normalizeState(cur.json);
+          saveState();
+          renderAll();
+          stEl.textContent = '已從私有 StockRadar 還原全資產（' + new Date().toLocaleString('zh-TW', { hour12: false }) + '）。';
+          showToast('全資產還原完成！');
+        } catch (err) {
+          stEl.textContent = '還原失敗：' + err.message;
+          showToast('還原失敗：' + err.message);
+        }
+      });
 
       async function bootstrap() {
         renderAll();
