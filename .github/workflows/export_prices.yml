@@ -2,9 +2,9 @@ name: Export Public TW Market Prices
 
 on:
   schedule:
-    # 週一至週五 台灣時間 15:05（07:05 UTC）與 19:05（11:05 UTC）各跑一次
-    - cron: '5 7 * * 1-5'
-    - cron: '5 11 * * 1-5'
+    # 週一至週五 台灣時間 15:23（07:23 UTC）與 19:41（11:41 UTC）錯峰各跑一次
+    - cron: '23 7 * * 1-5'
+    - cron: '41 11 * * 1-5'
   workflow_dispatch:
 
 permissions:

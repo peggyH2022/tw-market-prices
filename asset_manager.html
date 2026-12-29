@@ -56,6 +56,9 @@
       </div>
 
       <div class="flex items-center gap-2 flex-wrap">
+        <button id="btnSyncAllHeader" type="button" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-medium text-white transition">
+          ⚡ 一鍵更新全部
+        </button>
         <button id="btnFetchQuotes" type="button" class="px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-700 transition">
           更新台股市價
         </button>
@@ -1885,7 +1888,9 @@
           const dt = t.date || getTodayStr();
           const sym = String(t.code || 'CASH').trim().toUpperCase();
           const rawAmt = (t.type === 'buy' || t.type === 'sell') ? (num(t.shares) * num(t.price)) : Math.abs(num(t.amount));
-          const dedupKey = dt + '|' + t.type + '|' + poolKey + '|' + sym + '|' + Math.round(rawAmt * 100);
+          const dedupKey = t.id
+            ? ('id:' + String(t.id))
+            : (dt + '|' + t.type + '|' + poolKey + '|' + sym + '|' + Math.round(rawAmt * 100));
           if (seenKeys[dedupKey]) return;
           seenKeys[dedupKey] = true;
 
@@ -1938,43 +1943,68 @@
         showToast('已儲存私有 StockRadar 連線設定（僅存於本機瀏覽器）');
       });
 
+      async function syncFromStockRadar(cfg, silent) {
+        const stEl = document.getElementById('srSyncStatus');
+        if (stEl) stEl.textContent = '正在從私有 StockRadar 讀取三池資料…';
+        const [etfF, cycF, swF, logF] = await Promise.all([
+          srGetJson(cfg, 'etf_holdings.json'),
+          srGetJson(cfg, 'holdings.json'),
+          srGetJson(cfg, 'swing_holdings.json'),
+          srGetJson(cfg, 'trade_log.json')
+        ]);
+        const trades = (logF.exists && logF.json && Array.isArray(logF.json.trades)) ? logF.json.trades : [];
+        const syncedPools = [];
+        let newTxs = [];
+        if (etfF.exists && etfF.json) {
+          const etfTxs = buildPoolTxsFromStockRadar('etf', 'etf', etfF.json, trades);
+          if (etfTxs.length > 0) { newTxs = newTxs.concat(etfTxs); syncedPools.push('etf'); }
+        }
+        if (cycF.exists && cycF.json) {
+          newTxs = newTxs.concat(buildPoolTxsFromStockRadar('cyclical', 'cyclical', cycF.json, trades));
+          syncedPools.push('cyclical');
+        }
+        if (swF.exists && swF.json) {
+          newTxs = newTxs.concat(buildPoolTxsFromStockRadar('short', 'swing', swF.json, trades));
+          syncedPools.push('short');
+        }
+        const kept = state.transactions.filter(function (x) { return syncedPools.indexOf(x.pool) < 0; });
+        state.transactions = kept.concat(newTxs);
+        state.lastSyncAt = new Date().toLocaleString('zh-TW', { hour12: false });
+        saveState();
+        renderAll();
+        if (stEl) stEl.textContent = '同步完成（' + state.lastSyncAt + '）：已同步 ' + syncedPools.join('、') + '。';
+        if (!silent) showToast('已從 StockRadar 同步最新持股與明細！');
+        return syncedPools;
+      }
+
       document.getElementById('btnSyncStockRadar').addEventListener('click', async function () {
         const cfg = getSrCfgOrWarn(); if (!cfg) return;
-        const stEl = document.getElementById('srSyncStatus');
-        stEl.textContent = '正在從私有 StockRadar 讀取三池資料…';
         try {
-          const [etfF, cycF, swF, logF] = await Promise.all([
-            srGetJson(cfg, 'etf_holdings.json'),
-            srGetJson(cfg, 'holdings.json'),
-            srGetJson(cfg, 'swing_holdings.json'),
-            srGetJson(cfg, 'trade_log.json')
-          ]);
-          const trades = (logF.exists && logF.json && Array.isArray(logF.json.trades)) ? logF.json.trades : [];
-          const syncedPools = [];
-          let newTxs = [];
-          if (etfF.exists && etfF.json) {
-            const etfTxs = buildPoolTxsFromStockRadar('etf', 'etf', etfF.json, trades);
-            if (etfTxs.length > 0) { newTxs = newTxs.concat(etfTxs); syncedPools.push('etf'); }
-          }
-          if (cycF.exists && cycF.json) {
-            newTxs = newTxs.concat(buildPoolTxsFromStockRadar('cyclical', 'cyclical', cycF.json, trades));
-            syncedPools.push('cyclical');
-          }
-          if (swF.exists && swF.json) {
-            newTxs = newTxs.concat(buildPoolTxsFromStockRadar('short', 'swing', swF.json, trades));
-            syncedPools.push('short');
-          }
-          // 只覆蓋有同步到的池，未在 StockRadar 建檔的池（例如尚未搬移的舊 ETF）自動保留
-          const kept = state.transactions.filter(function (x) { return syncedPools.indexOf(x.pool) < 0; });
-          state.transactions = kept.concat(newTxs);
-          state.lastSyncAt = new Date().toLocaleString('zh-TW', { hour12: false });
-          saveState();
-          renderAll();
-          stEl.textContent = '同步完成（' + state.lastSyncAt + '）：已同步 ' + syncedPools.join('、') + '。';
-          showToast('已從 StockRadar 同步最新持股與明細！');
+          await syncFromStockRadar(cfg, false);
         } catch (err) {
-          stEl.textContent = '同步失敗：' + err.message;
+          document.getElementById('srSyncStatus').textContent = '同步失敗：' + err.message;
           showToast('同步失敗：' + err.message);
+        }
+      });
+
+      document.getElementById('btnSyncAllHeader').addEventListener('click', async function () {
+        const btn = document.getElementById('btnSyncAllHeader');
+        btn.disabled = true; btn.textContent = '更新中…';
+        try {
+          const cfg = loadSrCfg();
+          let synced = [];
+          if (cfg.token) {
+            synced = await syncFromStockRadar(cfg, true);
+          }
+          await fetchLiveQuotes(true);
+          renderAll();
+          showToast(synced.length
+            ? ('已更新公開收盤價＋同步 StockRadar（' + synced.join('、') + '）！')
+            : '已更新公開收盤價（尚未設定 StockRadar PAT，僅更新市價）');
+        } catch (err) {
+          showToast('一鍵更新失敗：' + err.message);
+        } finally {
+          btn.disabled = false; btn.textContent = '⚡ 一鍵更新全部';
         }
       });
 
