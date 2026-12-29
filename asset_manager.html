@@ -91,7 +91,7 @@
           <p id="kpiGrandTotalSub" class="mt-1 text-xs text-slate-500 tabular-nums"></p>
         </div>
         <div class="card p-4">
-          <p class="text-xs font-medium text-slate-500">台股投資池總值（75 / 20 / 5）</p>
+          <p class="text-xs font-medium text-slate-500">台股投資池總值（投資 90% 內：75 / 20 / 5）</p>
           <p id="kpiTwTotal" class="mt-1.5 text-xl sm:text-2xl font-bold text-slate-900 tabular-nums">NT$ 0</p>
           <p id="kpiTwProfit" class="mt-1 text-xs font-medium tabular-nums"></p>
         </div>
@@ -107,7 +107,8 @@
         </div>
       </div>
 
-      <!-- Cash Water Level Alert Banner -->
+      <!-- Overall 10/90 Allocation & Cash Water Level Banner -->
+      <div id="overallAllocBanner" class="card p-4 space-y-2"></div>
       <div id="cashHealthBanner" class="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"></div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1015,6 +1016,34 @@
           document.getElementById('kpiTransferEta').textContent = m.legacyTotal > 0 ? '至「轉移規劃」設月轉出額' : '已全數盤點或轉移完成';
         }
 
+        // Overall 10% Cash (Bank) / 90% Invested (TW + Legacy) Check
+        const oaEl = document.getElementById('overallAllocBanner');
+        if (oaEl) {
+          const investTotal = m.tw.totalTwVal + m.legacyTotal;
+          const cashPct = m.grandTotal > 0 ? (m.bankTotal / m.grandTotal) * 100 : 0;
+          const invPct = m.grandTotal > 0 ? (investTotal / m.grandTotal) * 100 : 0;
+          const targetCash = m.grandTotal * 0.10;
+          const cashDiff = m.bankTotal - targetCash;
+          const statusBadge = Math.abs(cashPct - 10) <= 2
+            ? '<span class="px-2 py-0.5 rounded-full text-xs bg-emerald-100 text-emerald-800">接近 10 / 90 目標</span>'
+            : (cashDiff > 0
+              ? '<span class="px-2 py-0.5 rounded-full text-xs bg-sky-100 text-sky-800">現金高於 10%（多出 ' + fmtNtd(cashDiff) + ' 可轉投資）</span>'
+              : '<span class="px-2 py-0.5 rounded-full text-xs bg-amber-100 text-amber-800">現金低於 10%（尚差 ' + fmtNtd(-cashDiff) + '）</span>');
+          oaEl.innerHTML =
+            '<div class="flex flex-wrap items-center justify-between gap-2">' +
+              '<div class="text-xs sm:text-sm font-bold text-slate-900">整體資產配置（目標：現金 10% ／ 投資 90%）</div>' +
+              statusBadge +
+            '</div>' +
+            '<div class="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden flex">' +
+              '<div class="h-full bg-slate-500" style="width:' + Math.min(100, Math.max(0, cashPct)) + '%" title="銀行存款現金"></div>' +
+              '<div class="h-full bg-blue-600" style="width:' + Math.min(100, Math.max(0, invPct)) + '%" title="總投資部位"></div>' +
+            '</div>' +
+            '<div class="flex flex-wrap justify-between gap-2 text-xs text-slate-600 tabular-nums">' +
+              '<span>銀行現金：<strong>' + fmtNtd(m.bankTotal) + '</strong>（<strong>' + cashPct.toFixed(1) + '%</strong> / 目標 10%）</span>' +
+              '<span>總投資部位（台股＋舊平台）：<strong>' + fmtNtd(investTotal) + '</strong>（<strong>' + invPct.toFixed(1) + '%</strong> / 目標 90%）</span>' +
+            '</div>';
+        }
+
         // Cash Health Banner (2-year floor, 3-year excess suggestion)
         const banner = document.getElementById('cashHealthBanner');
         if (exp <= 0) {
@@ -1182,21 +1211,32 @@
 
       function renderHoldings(m) {
         const meta = [
-          { key: 'etf', title: 'ETF 定期定額池（內部 30/30/30/10 檢核）', dot: 'bg-blue-600' },
-          { key: 'cyclical', title: '景氣循環股池', dot: 'bg-teal-600' },
-          { key: 'short', title: '短線交易池', dot: 'bg-amber-500' }
+          { key: 'etf', title: 'ETF 定期定額池（3 類標的平分：各 33.3%）', dot: 'bg-blue-600' },
+          { key: 'cyclical', title: '景氣循環股池（投資部位 20%）', dot: 'bg-teal-600' },
+          { key: 'short', title: '短線交易池（投資部位 5%）', dot: 'bg-amber-500' }
         ];
         document.getElementById('poolTablesContainer').innerHTML = meta.map(function (pm) {
           const b = m.tw.summary[pm.key];
           let subCheck = '';
-          if (pm.key === 'etf' && b.totalVal > 0) {
+          if (pm.key === 'etf' && b.holdingVal > 0) {
             let pair = 0, p9816 = 0, p713 = 0;
             b.positions.forEach(function (p) {
               if (p.symbol === '00646' || p.symbol === '009826') pair += p.marketVal;
               if (p.symbol === '009816') p9816 += p.marketVal;
               if (p.symbol === '00713') p713 += p.marketVal;
             });
-            subCheck = '<div class="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 tabular-nums">00646+009826：<strong>' + ((pair / b.totalVal) * 100).toFixed(1) + '%</strong>（目標 30%）｜009816：<strong>' + ((p9816 / b.totalVal) * 100).toFixed(1) + '%</strong>（目標 30%）｜00713：<strong>' + ((p713 / b.totalVal) * 100).toFixed(1) + '%</strong>（目標 30%）｜現金：<strong>' + ((b.cash / b.totalVal) * 100).toFixed(1) + '%</strong>（目標 10%）</div>';
+            const targetEach = b.holdingVal / 3;
+            const fmtLeg = function (label, val) {
+              const pct = (val / b.holdingVal) * 100;
+              const diff = val - targetEach;
+              const diffTxt = (diff >= 0 ? '+' : '') + fmtNum(diff);
+              return label + '：<strong>' + pct.toFixed(1) + '%</strong>（目標 33.3%，' + diffTxt + '）';
+            };
+            subCheck =
+              '<div class="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 space-y-1 tabular-nums">' +
+                '<div>' + fmtLeg('00646+009826', pair) + '｜' + fmtLeg('009816', p9816) + '｜' + fmtLeg('00713', p713) + '</div>' +
+                (b.cash > 0 ? '<div class="text-[11px] text-slate-500">池內待投入／配息現金：' + fmtNtd(b.cash) + '（3 類比例以 ETF 持股總市值 ' + fmtNtd(b.holdingVal) + ' 計算）</div>' : '') +
+              '</div>';
           }
           const rows = b.positions.length === 0
             ? '<tr><td colspan="7" class="py-4 text-center text-xs text-slate-400">尚無持股（請至「投資紀錄」新增買進或期初建倉）</td></tr>'
