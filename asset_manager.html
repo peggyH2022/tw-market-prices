@@ -1211,7 +1211,7 @@
 
       function renderHoldings(m) {
         const meta = [
-          { key: 'etf', title: 'ETF 定期定額池（3 類標的平分：各 33.3%）', dot: 'bg-blue-600' },
+          { key: 'etf', title: 'ETF 定期定額池（內部 40 / 30 / 30 檢核）', dot: 'bg-blue-600' },
           { key: 'cyclical', title: '景氣循環股池（投資部位 20%）', dot: 'bg-teal-600' },
           { key: 'short', title: '短線交易池（投資部位 5%）', dot: 'bg-amber-500' }
         ];
@@ -1225,16 +1225,15 @@
               if (p.symbol === '009816') p9816 += p.marketVal;
               if (p.symbol === '00713') p713 += p.marketVal;
             });
-            const targetEach = b.holdingVal / 3;
-            const fmtLeg = function (label, val) {
+            const fmtLeg = function (label, val, targetPct) {
               const pct = (val / b.holdingVal) * 100;
-              const diff = val - targetEach;
+              const diff = val - (b.holdingVal * targetPct / 100);
               const diffTxt = (diff >= 0 ? '+' : '') + fmtNum(diff);
-              return label + '：<strong>' + pct.toFixed(1) + '%</strong>（目標 33.3%，' + diffTxt + '）';
+              return label + '：<strong>' + pct.toFixed(1) + '%</strong>（目標 ' + targetPct + '%，' + diffTxt + '）';
             };
             subCheck =
               '<div class="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 space-y-1 tabular-nums">' +
-                '<div>' + fmtLeg('00646+009826', pair) + '｜' + fmtLeg('009816', p9816) + '｜' + fmtLeg('00713', p713) + '</div>' +
+                '<div>' + fmtLeg('00646+009826', pair, 40) + '｜' + fmtLeg('009816', p9816, 30) + '｜' + fmtLeg('00713', p713, 30) + '</div>' +
                 (b.cash > 0 ? '<div class="text-[11px] text-slate-500">池內待投入／配息現金：' + fmtNtd(b.cash) + '（3 類比例以 ETF 持股總市值 ' + fmtNtd(b.holdingVal) + ' 計算）</div>' : '') +
               '</div>';
           }
