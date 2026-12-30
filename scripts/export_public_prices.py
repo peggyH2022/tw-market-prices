@@ -44,6 +44,45 @@ def load_existing_prices():
         return {}, ""
 
 
+def iso_date_from_any(s):
+    s = str(s or "").strip()
+    if len(s) == 8 and s.isdigit():
+        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    if len(s) == 7 and s.isdigit():
+        return f"{int(s[:3]) + 1911:04d}-{s[3:5]}-{s[5:7]}"
+    return s
+
+
+def fetch_twse_mi_index():
+    """優先抓取證交所正式盤後行情 MI_INDEX（當日 15:00 前即更新，不再慢一天）。"""
+    j = fetch_json("https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?type=ALLBUT0999&response=json")
+    if j.get("stat") != "OK":
+        raise RuntimeError(f"MI_INDEX stat={j.get('stat')}")
+    mdate = iso_date_from_any(j.get("date", ""))
+    out = {}
+    for tbl in j.get("tables", []):
+        fields = tbl.get("fields") or []
+        data = tbl.get("data") or []
+        if "證券代號" in fields and "證券名稱" in fields and "收盤價" in fields and data:
+            ic = fields.index("證券代號")
+            inm = fields.index("證券名稱")
+            ip = fields.index("收盤價")
+            for row in data:
+                if len(row) <= max(ic, inm, ip):
+                    continue
+                code = str(row[ic]).strip().upper()
+                name = str(row[inm]).strip()
+                close_str = str(row[ip]).replace(",", "").strip()
+                if code and close_str and close_str not in ("-", "--", ""):
+                    try:
+                        price = float(close_str)
+                        if price > 0:
+                            out[code] = {"p": round(price, 4), "n": name}
+                    except ValueError:
+                        pass
+    return out, mdate
+
+
 def main():
     old_quotes, old_market_date = load_existing_prices()
     quotes = dict(old_quotes)  # 保留既有報價，避免單邊 API 逾時洗掉另一邊市場
@@ -51,27 +90,39 @@ def main():
     tpex_count = 0
     market_date = ""
 
-    # 1) TWSE 上市（含大多數台股 ETF）
+    # 1) TWSE 上市（優先抓正式盤後 MI_INDEX，失敗才 fallback OpenAPI STOCK_DAY_ALL）
     twse_codes = set()
     try:
-        rows = fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL")
-        for r in rows:
-            code = str(r.get("Code", "")).strip().upper()
-            close_str = str(r.get("ClosingPrice", "")).replace(",", "").strip()
-            name = str(r.get("Name", "")).strip()
-            if not market_date and r.get("Date"):
-                market_date = str(r.get("Date")).strip()
-            if code and close_str and close_str not in ("-", "--", ""):
-                try:
-                    price = float(close_str)
-                    if price > 0:
-                        quotes[code] = {"p": round(price, 4), "n": name}
-                        twse_codes.add(code)
-                        twse_count += 1
-                except ValueError:
-                    pass
+        mi_quotes, mi_date = fetch_twse_mi_index()
+        if mi_quotes:
+            quotes.update(mi_quotes)
+            twse_codes.update(mi_quotes.keys())
+            twse_count = len(mi_quotes)
+            market_date = mi_date
+            print(f"TWSE MI_INDEX OK: {twse_count} ({market_date})")
     except Exception as e:
-        print("TWSE fetch warning:", e)
+        print("TWSE MI_INDEX warning (fallback to OpenAPI):", e)
+
+    if twse_count == 0:
+        try:
+            rows = fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL")
+            for r in rows:
+                code = str(r.get("Code", "")).strip().upper()
+                close_str = str(r.get("ClosingPrice", "")).replace(",", "").strip()
+                name = str(r.get("Name", "")).strip()
+                if not market_date and r.get("Date"):
+                    market_date = iso_date_from_any(r.get("Date"))
+                if code and close_str and close_str not in ("-", "--", ""):
+                    try:
+                        price = float(close_str)
+                        if price > 0:
+                            quotes[code] = {"p": round(price, 4), "n": name}
+                            twse_codes.add(code)
+                            twse_count += 1
+                    except ValueError:
+                        pass
+        except Exception as e:
+            print("TWSE OpenAPI fetch warning:", e)
 
     # 2) TPEx 上櫃（含上櫃股票與債券 ETF）
     try:

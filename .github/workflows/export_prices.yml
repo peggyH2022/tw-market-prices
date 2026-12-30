@@ -2,8 +2,9 @@ name: Export Public TW Market Prices
 
 on:
   schedule:
-    # 週一至週五 台灣時間 15:23（07:23 UTC）與 19:41（11:41 UTC）錯峰各跑一次
+    # 週一至週五 台灣時間 15:23 / 17:17 / 19:41 錯峰跑三次，降低 GitHub Actions 排程漏跑風險
     - cron: '23 7 * * 1-5'
+    - cron: '17 9 * * 1-5'
     - cron: '41 11 * * 1-5'
   workflow_dispatch:
 
